@@ -1,67 +1,69 @@
-require("dotenv").config();
-const express = require("express");
-const axios = require("axios");
-const cors = require("cors");
+// server.js
+const express = require('express');
+const session = require('express-session');
+const passport = require('passport');
+const DiscordStrategy = require('passport-discord').Strategy;
+require('dotenv').config();
 
 const app = express();
-app.use(cors());
 
-const CLIENT_ID = process.env.CLIENT_ID;
-const CLIENT_SECRET = process.env.CLIENT_SECRET;
-const REDIRECT_URI = process.env.REDIRECT_URI;
+// --- Session Setup ---
+app.use(session({
+  secret: 'random_secret_key', // replace with something secure in production
+  resave: false,
+  saveUninitialized: false
+}));
 
-// Route: Login → redirects to Discord
-app.get("/login", (req, res) => {
-  const url = `https://discord.com/oauth2/authorize?client_id=${CLIENT_ID}&response_type=code&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&scope=identify email`;
-  res.redirect(url);
-});
+// --- Passport Setup ---
+passport.serializeUser((user, done) => done(null, user));
+passport.deserializeUser((obj, done) => done(null, obj));
 
-// Route: Callback → Discord sends user back here
-app.get("/callback", async (req, res) => {
-  const code = req.query.code;
+passport.use(new DiscordStrategy({
+  clientID: process.env.DISCORD_CLIENT_ID,
+  clientSecret: process.env.DISCORD_CLIENT_SECRET,
+  callbackURL: `${process.env.BASE_URL}/auth/discord/callback`,
+  scope: ['identify', 'email']
+}, (accessToken, refreshToken, profile, done) => {
+  return done(null, profile);
+}));
 
-  try {
-    const tokenResponse = await axios.post(
-      "https://discord.com/api/oauth2/token",
-      new URLSearchParams({
-        client_id: CLIENT_ID,
-        client_secret: CLIENT_SECRET,
-        grant_type: "authorization_code",
-        code: code,
-        redirect_uri: REDIRECT_URI,
-      }),
-      {
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-      }
-    );
+app.use(passport.initialize());
+app.use(passport.session());
 
-    const accessToken = tokenResponse.data.access_token;
+// --- Routes ---
 
-    const userResponse = await axios.get(
-      "https://discord.com/api/users/@me",
-      {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-      }
-    );
-
-    const user = userResponse.data;
-
+// Home route
+app.get('/', (req, res) => {
+  if (req.isAuthenticated()) {
     res.send(`
-      <h1>Logged in ✅</h1>
-      <p>Username: ${user.username}</p>
-      <p>ID: ${user.id}</p>
+      <h1>Hello ${req.user.username}!</h1>
+      <img src="https://cdn.discordapp.com/avatars/${req.user.id}/${req.user.avatar}.png" width="100"/>
+      <br/>
+      <a href="/logout">Logout</a>
     `);
-
-  } catch (err) {
-    console.error(err.response?.data || err.message);
-    res.send("Login failed ❌");
+  } else {
+    res.send('<a href="/auth/discord">Login with Discord</a>');
   }
 });
 
-app.listen(3000, () => {
-  console.log("Server running on http://localhost:3000");
+// Login route
+app.get('/auth/discord', passport.authenticate('discord'));
+
+// Discord OAuth2 callback
+app.get('/auth/discord/callback',
+  passport.authenticate('discord', { failureRedirect: '/' }),
+  (req, res) => {
+    res.redirect('/');
+  }
+);
+
+// Logout route
+app.get('/logout', (req, res) => {
+  req.logout(() => {
+    res.redirect('/');
+  });
 });
+
+// --- Start Server ---
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log(`Server running on ${process.env.BASE_URL}`));
